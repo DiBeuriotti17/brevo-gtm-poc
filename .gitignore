@@ -1,0 +1,15 @@
+venv/
+.env
+.env.local
+.env.*.local
+credentials.json
+*-service-account*.json
+*.pem
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+data/output/*.csv
+.DS_Store
+.vscode/
+.idea/
