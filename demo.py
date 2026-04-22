@@ -156,11 +156,14 @@ def main() -> None:
     export_csv(routed)
     print_success("CSV written to [cyan]data/output/prospects.csv[/cyan]")
 
-    sheet_url = export_google_sheet(routed)
-    if sheet_url:
-        print_success(f"Google Sheet: [cyan]{sheet_url}[/cyan]")
+    sheet_result = export_google_sheet(routed)
+    if sheet_result.url:
+        print_success(f"Google Sheet: [cyan]{sheet_result.url}[/cyan]")
     else:
-        console.print("  [dim]⚠ Google Sheet skipped (credentials.json not configured)[/dim]")
+        console.print(f"  [yellow]⚠[/yellow] [dim]Google Sheet skipped — {sheet_result.reason}[/dim]")
+        if sheet_result.setup_hint:
+            for line in sheet_result.setup_hint.splitlines():
+                console.print(f"    [dim]{line}[/dim]")
 
     # ── Pipeline complete ────────────────────────────────────────────────
     console.print()

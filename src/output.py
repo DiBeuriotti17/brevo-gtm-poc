@@ -74,14 +74,37 @@ def export_csv(leads: list[Lead], path: str = "data/output/prospects.csv") -> No
     logger.info(f"Exported {len(sorted_leads)} leads to {path}")
 
 
-def export_google_sheet(leads: list[Lead], sheet_name: str = None, credentials_path: str = None) -> str | None:
+class SheetExportResult:
+    """Result of a Sheets export attempt. Holds either the URL or a reason."""
+    def __init__(self, url: str | None = None, reason: str | None = None, setup_hint: str | None = None):
+        self.url = url
+        self.reason = reason  # Short reason for skip/failure
+        self.setup_hint = setup_hint  # Multi-line actionable instructions if applicable
+
+
+def _read_service_account_email(credentials_path: str) -> str:
+    """Extracts the client_email from a service account JSON file."""
+    import json
+    try:
+        with open(credentials_path) as f:
+            return json.load(f).get("client_email", "<service account>")
+    except Exception:
+        return "<service account>"
+
+
+def export_google_sheet(
+    leads: list[Lead],
+    sheet_name: str = None,
+    credentials_path: str = None,
+) -> SheetExportResult:
     """Exports leads to Google Sheets.
 
-    Requires Google Sheets API credentials. If credentials missing,
-    returns None and skips gracefully.
+    Service accounts have no Drive storage quota, so the sheet MUST be created
+    manually by a human user and shared with the service account's email
+    (Editor access). This function opens the sheet by name and writes to it.
 
     Returns:
-        URL of the sheet if successful, None otherwise.
+        SheetExportResult with either .url set, or .reason + optional .setup_hint.
     """
     import os
     from dotenv import load_dotenv
@@ -91,8 +114,7 @@ def export_google_sheet(leads: list[Lead], sheet_name: str = None, credentials_p
     credentials_path = credentials_path or os.getenv("GOOGLE_SHEETS_CREDENTIALS_PATH", "./credentials.json")
 
     if not Path(credentials_path).exists():
-        logger.warning(f"Google Sheets credentials not found at {credentials_path}. Skipping sheet export.")
-        return None
+        return SheetExportResult(reason=f"credentials.json not found at {credentials_path}")
 
     try:
         import gspread
@@ -102,35 +124,45 @@ def export_google_sheet(leads: list[Lead], sheet_name: str = None, credentials_p
             "https://spreadsheets.google.com/feeds",
             "https://www.googleapis.com/auth/drive",
         ]
-
         creds = ServiceAccountCredentials.from_json_keyfile_name(credentials_path, scope)
         client = gspread.authorize(creds)
 
-        # Open or create the sheet
         try:
             sh = client.open(sheet_name)
         except gspread.SpreadsheetNotFound:
-            sh = client.create(sheet_name)
-            sh.share(None, perm_type="anyone", role="reader")
+            sa_email = _read_service_account_email(credentials_path)
+            hint = (
+                f"Sheet named '{sheet_name}' not found.\n"
+                f"One-time setup (service accounts can't create sheets — no Drive quota):\n"
+                f"  1. Create an empty Google Sheet named exactly: {sheet_name}\n"
+                f"  2. Click Share → add this email as Editor: {sa_email}\n"
+                f"  3. Re-run python demo.py"
+            )
+            return SheetExportResult(reason="sheet not found", setup_hint=hint)
 
         worksheet = sh.sheet1
         worksheet.clear()
 
-        # Sort by priority
         priority_order = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
         sorted_leads = sorted(leads, key=lambda l: priority_order.get(l.priority or "LOW", 3))
 
-        # Write headers + rows
         data = [CSV_HEADERS]
         for lead in sorted_leads:
             data.append(lead_to_row(lead))
-
         worksheet.update("A1", data)
 
         url = f"https://docs.google.com/spreadsheets/d/{sh.id}"
         logger.info(f"Exported {len(sorted_leads)} leads to Google Sheet: {url}")
-        return url
+        return SheetExportResult(url=url)
 
     except Exception as e:
-        logger.error(f"Google Sheets export failed: {e}")
-        return None
+        error_msg = str(e)
+        # Storage quota error = user tried the old auto-create path, or permissions issue
+        if "storage quota" in error_msg.lower() or "403" in error_msg:
+            sa_email = _read_service_account_email(credentials_path)
+            hint = (
+                f"Sheet access denied (403).\n"
+                f"Verify the sheet '{sheet_name}' is shared with: {sa_email} as Editor."
+            )
+            return SheetExportResult(reason="access denied", setup_hint=hint)
+        return SheetExportResult(reason=f"API error: {error_msg[:120]}")
